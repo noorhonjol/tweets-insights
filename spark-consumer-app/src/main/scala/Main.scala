@@ -1,5 +1,6 @@
 import com.mongodb.client.MongoClients
-import com.mongodb.client.model.{IndexOptions, Indexes}
+import com.mongodb.client.model.{IndexOptions, Indexes, ReplaceOptions}
+import org.bson.{BsonArray, BsonDocument, BsonInt64, BsonString}
 
 import org.apache.log4j.BasicConfigurator
 import org.apache.log4j.varia.NullAppender
@@ -34,8 +35,14 @@ object Main {
     BasicConfigurator.configure(new NullAppender)
 
     val spark = createSparkSession()
+    val mongo = MongoClients.create(Configs.mongodbUri)
     try {
-      ensureTweetIndex()
+      val db = mongo.getDatabase(Configs.databaseName)
+      db.getCollection(Configs.collectionName)
+        .createIndex(Indexes.ascending("id"), new IndexOptions().unique(true))
+      val leaderboard = db.getCollection("leaderboard", classOf[BsonDocument])
+      val key = new BsonDocument("_id", new BsonString("top20"))
+
       val tweets = getDataFrameFromStream(spark).filter(col("id").isNotNull)
       tweets.writeStream
         .option("checkpointLocation", Configs.mongoCheckpoint)
@@ -46,14 +53,22 @@ object Main {
       countUsers(tweets).writeStream
         .outputMode("complete")
         .option("checkpointLocation", Configs.countsCheckpoint)
-        .foreachBatch { (counts: DataFrame, _: Long) =>
-          val top = topUsers(counts)
-          produceToKafka(convertDataFrameForKafka(top), Configs.topicPublished)
+        .foreachBatch { (counts: DataFrame, batchId: Long) =>
+          // Compute one bounded result for both sinks. Replaying a batch replaces
+          // the same document and publishes the same Kafka key and JSON array.
+          val json = convertDataFrameForKafka(topUsers(counts)).head().getString(0)
+          val snapshot = new BsonDocument("_id", key.get("_id"))
+            .append("batchId", new BsonInt64(batchId))
+            .append("users", BsonArray.parse(json))
+          leaderboard.replaceOne(key, snapshot, new ReplaceOptions().upsert(true))
+
+          val message = spark.range(1).select(lit(batchId.toString).as("key"), lit(json).as("value"))
+          produceToKafka(message, Configs.topicPublished)
         }.start()
 
       spark.streams.awaitAnyTermination()
     } finally {
-      spark.stop()
+      try spark.stop() finally mongo.close()
     }
   }
 
@@ -63,14 +78,6 @@ object Main {
   // Rank only after Spark has counted every user, including those below the cutoff.
   def topUsers(counts: DataFrame): DataFrame =
     counts.orderBy(col("count").desc, col("user").asc).limit(20)
-
-  private def ensureTweetIndex(): Unit = {
-    val client = MongoClients.create(Configs.mongodbUri)
-    try {
-      client.getDatabase(Configs.databaseName).getCollection(Configs.collectionName)
-        .createIndex(Indexes.ascending("id"), new IndexOptions().unique(true))
-    } finally client.close()
-  }
 
   private def createSparkSession(): SparkSession = {
     SparkSession

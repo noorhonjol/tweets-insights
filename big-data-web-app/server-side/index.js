@@ -5,8 +5,7 @@ const { Kafka } = require('kafkajs');
 const {HandleQuery} = require('./HandleQuery');
 const mongoose = require('mongoose');
 const cors = require('cors');
-const Tweet = require('./tweetSchema');
-const path = require('path');
+const { sendLeaderboard } = require('./leaderboard');
 
 // Connect to MongoDB
 mongoose.connect('mongodb://mongodb:27017/big-data')
@@ -30,6 +29,18 @@ const io = socketIo(server, {
         origin: 'http://localhost:8080',
     }
 });
+
+// Load the latest snapshot on every connection, including browser reconnects.
+io.on('connection', async socket => {
+    try {
+        const snapshot = await mongoose.connection.collection('leaderboard')
+            .findOne({ _id: 'top20' });
+        sendLeaderboard(socket, snapshot?.batchId ?? -1, JSON.stringify(snapshot?.users ?? []));
+    } catch (error) {
+        console.error('Could not load leaderboard', error);
+    }
+});
+
 async function run() {
     // Create a Kafka client
     const kafka = new Kafka({
@@ -48,9 +59,14 @@ async function run() {
 
     // Consume messages
     await consumer.run({
-        eachMessage: async ({ topic, partition, message }) => {
-            // send it to the client via socket.io
-            io.emit('dbUpdate', message.value.toString());
+        eachMessage: async ({ message }) => {
+            // Older, unkeyed messages predate the snapshot and have no batch ID.
+            if (!message.key || !message.value) return;
+            const batchId = Number(message.key.toString());
+            const payload = message.value.toString();
+            for (const socket of io.sockets.sockets.values()) {
+                sendLeaderboard(socket, batchId, payload);
+            }
         },
     });
 }

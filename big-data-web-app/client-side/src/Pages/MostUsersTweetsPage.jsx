@@ -2,31 +2,17 @@ import { useEffect, useState } from 'react';
 import socketIOClient from 'socket.io-client';
 import { Box, CircularProgress } from '@mui/material';
 import { PieChartComponent } from '../Components/Charts/PieChartComponent';
-import { getObjectFromLocalStorage, saveObjectInLocalStorage } from '../utils/LocalStorageHandle';
 
 const ENDPOINT = import.meta.env.DEV ? "http://localhost:3000" : window.location.origin;
 
 export default function MostUsersTweetsPage() {
-    const formatData=(data)=>{
-        data.forEach(item => {
-            item.count = parseInt(item.count);
-            item.user = item.user.split(' ')[0];
-        });
-    }
-    const [dbData, setDbData] = useState(() => {
-        const cachedData = getObjectFromLocalStorage('cachedData');
-        return cachedData&&Object.keys(cachedData).length ? cachedData : [];
-    });
+    const [dbData, setDbData] = useState(null);
+
     useEffect(() => {
         const socket = socketIOClient(ENDPOINT, { transports: ['websocket'] });
-        socket.on('dbUpdate',(updatedData)=>{
-            const socketData=JSON.parse(updatedData)
-            formatData(socketData); 
-            setDbData(socketData);
-            saveObjectInLocalStorage('cachedData', socketData);
-        })
+        socket.on('dbUpdate', payload => setDbData(JSON.parse(payload)));
+        return () => socket.disconnect();
     }, []);
-    
 
     if (!dbData) {
         return <CircularProgress />;

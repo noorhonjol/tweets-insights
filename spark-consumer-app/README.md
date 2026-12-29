@@ -71,6 +71,24 @@ at least once, so consumers should replace the displayed list on receipt.
 The independent queries can temporarily be at different offsets. Compare Mongo
 and Kafka after both have processed the same input.
 
+## Loading the dashboard while publishing is paused
+
+Before publishing each batch to Kafka, Spark atomically replaces one document
+in `big-data.leaderboard` with `_id: "top20"`, `batchId`, and the ordered `users`
+array. The Kafka key is the decimal batch ID and the value is the same JSON
+array as before. A retry after a failure between writes replaces the same
+document. The two writes are separate, so MongoDB can briefly be ahead.
+
+On each Socket.IO connection the backend reads this document and sends
+`dbUpdate` to that browser. Before the first snapshot it sends an empty array.
+Kafka supplies subsequent updates. The backend ignores older and repeated
+batch IDs per connection, including a slow initial read that arrives late.
+The snapshot is for display only. Recovery still uses Spark checkpoints.
+
+Batch IDs belong to the counts checkpoint. If intentionally rebuilding it
+from scratch, start with a fresh output topic and snapshot, and reconnect
+clients so the sequence can start again from zero.
+
 ## Future count verification
 
 A separate read-only job could compare a snapshot of Spark's per-user counts

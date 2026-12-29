@@ -69,9 +69,12 @@ object LeaderboardIntegration {
       assert(tweets.distinct("id", classOf[java.lang.Long]).iterator().asScala.size == id)
       val expected = tweets.aggregate(pipeline).iterator().asScala.map(d =>
         d.getString("_id") -> d.get("count").asInstanceOf[Number].longValue()).toList
+      val leaderboard = db.getCollection("leaderboard", classOf[org.bson.BsonDocument])
       var latest = List.empty[(String, Long)]
+      var batchId = -1L
       await(s"$label leaderboard $expected") {
         consumer.poll(Duration.ofMillis(500)).iterator().asScala.foreach { record =>
+          batchId = record.key().toLong
           latest = BsonArray.parse(record.value()).getValues.asScala.map { item =>
             val row = item.asDocument()
             row.getString("user").getValue -> row.getNumber("count").longValue()
@@ -80,6 +83,14 @@ object LeaderboardIntegration {
         }
         latest == expected
       }
+      assert(leaderboard.countDocuments() == 1)
+      val snapshot = leaderboard.find().first()
+      assert(snapshot.getString("_id").getValue == "top20")
+      assert(snapshot.getInt64("batchId").getValue == batchId)
+      assert(snapshot.getArray("users").getValues.asScala.map { item =>
+        val row = item.asDocument()
+        row.getString("user").getValue -> row.getNumber("count").longValue()
+      }.toList == expected)
       println(s"PASS $label ($id unique tweets)")
     }
 
