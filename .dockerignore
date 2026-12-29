@@ -39,6 +39,7 @@
 **/archive.zip
 **/mock_tweets.gz
 **/training.1600000.processed.noemoticon.csv
+**/tweets.csv
 **/producer.db*
 kafka-data
 mongo-data

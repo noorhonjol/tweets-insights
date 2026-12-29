@@ -3,7 +3,7 @@
 ## Run the whole stack
 
 Place the headerless Sentiment140 CSV at
-`python-producer-app/training.1600000.processed.noemoticon.csv`.
+`python-producer-app/tweets.csv`.
 Compose mounts it read-only. The producer streams the CSV one row at a time.
 The dataset is excluded from Git and the Docker image. From the repository
 root with Docker Compose v2.24 or newer, run

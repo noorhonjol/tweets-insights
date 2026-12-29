@@ -35,6 +35,7 @@ tmp/
 checkpoints/
 archive.zip
 training.1600000.processed.noemoticon.csv
+/python-producer-app/tweets.csv
 /kafka-data/
 /mongo-data/
 /spark-checkpoints/

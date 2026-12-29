@@ -11,7 +11,7 @@ from pathlib import Path
 
 from kafka import KafkaProducer
 
-CSV_PATH = Path(__file__).with_name("training.1600000.processed.noemoticon.csv")
+CSV_PATH = Path(__file__).with_name("tweets.csv")
 DB_PATH = os.getenv("PRODUCER_DB", str(CSV_PATH.with_name("producer.db")))
 
 
