@@ -91,10 +91,11 @@ services:
         condition: service_healthy
     environment:
       KAFKA_BOOTSTRAP_SERVERS: kafka:9092
+      PRODUCER_DB: /state/producer.db
     volumes:
       - type: bind
-        source: ./python-producer-app/archive.zip
-        target: /app/archive.zip
+        source: ./python-producer-app/training.1600000.processed.noemoticon.csv
+        target: /app/training.1600000.processed.noemoticon.csv
         read_only: true
         bind:
           create_host_path: false

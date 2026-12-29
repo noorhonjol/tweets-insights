@@ -1,5 +1,4 @@
-# Compose mounts archive.zip read-only at runtime.
+# Compose mounts the CSV read-only at runtime.
 **
 !requirements.txt
 !main.py
-!docker_import.py

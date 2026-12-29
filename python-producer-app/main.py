@@ -1,76 +1,67 @@
+"""Publish distinct Sentiment140 tweets from a local CSV to Kafka."""
 import csv
-import io
 import json
-import random
-import time
-import zipfile
-from datetime import datetime
-from kafka import KafkaProducer
 import os
+import random
+import signal
+import sqlite3
+import threading
+from datetime import datetime
+from pathlib import Path
 
-# Get Kafka bootstrap servers from environment variable
-bootstrap_servers = os.getenv('KAFKA_BOOTSTRAP_SERVERS', 'localhost:9094')
-print(bootstrap_servers)
-# Define a class for Tweet
-class Tweet:
-    def __init__(self, id, user, text, date):
-        self.id = int(id)
-        self.date = date
-        self.user = user
-        self.text = text
-        self.retweets = int(random.random() * 10)
+from kafka import KafkaProducer
 
-    # Method to get tweet data as a dictionary
-    def to_dict(self):
-        return {
-            "id": self.id,
-            "date": self.date,
-            "user": self.user,
-            "text": self.text,
-            "retweets": self.retweets
+CSV_PATH = Path(__file__).with_name("training.1600000.processed.noemoticon.csv")
+DB_PATH = os.getenv("PRODUCER_DB", str(CSV_PATH.with_name("producer.db")))
+
+
+def commit(db, pending):
+    # Save IDs only after Kafka acknowledges every message in the batch.
+    for future in pending:
+        future.get(timeout=30)
+    db.commit()
+    print(f"Published {len(pending)} distinct tweets")
+    pending.clear()
+
+
+def publish(db, rows, producer, stopping):
+    db.execute("CREATE TABLE IF NOT EXISTS published (id INTEGER PRIMARY KEY)")
+    pending = []
+    for row in rows:
+        if stopping.is_set():
+            break
+        tweet_id = int(row[1])
+        if not db.execute("INSERT OR IGNORE INTO published VALUES (?)", (tweet_id,)).rowcount:
+            continue
+        tweet = {
+            "id": tweet_id,
+            "date": datetime.strptime(row[2], "%a %b %d %H:%M:%S PDT %Y").isoformat(),
+            "user": row[4],
+            "text": row[5],
+            "retweets": random.randrange(10),
         }
+        pending.append(producer.send("tweets-topic", value=tweet))
+        if len(pending) == 1000:
+            commit(db, pending)
+            stopping.wait(10)
+    if pending:
+        commit(db, pending)
 
 
-# Create a Kafka producer instance with JSON serializer for the value
-producer = KafkaProducer(
-    bootstrap_servers=bootstrap_servers,
-    value_serializer=lambda v: json.dumps(v).encode('utf-8')
-)
-
-# Function to process and send a line
-def process_and_send(row):
-    try:
-        # read date from row and convert it to a date object
-        date_obj = datetime.strptime(row[2], "%a %b %d %H:%M:%S PDT %Y")
-
-        # convert object to string with provided format
-        iso_format_date = date_obj.strftime("%Y-%m-%dT%H:%M:%S%z")
-
-        # Create a Tweet object
-        tweet = Tweet(id=row[1], user=row[4], text=row[5], date=iso_format_date)
-
-        print(tweet.to_dict())
-
-        # Send the tweet to kafka
-        producer.send('tweets-topic', value=tweet.to_dict())
-
-    except IndexError:
-        print("Error: Line does not contain enough data.")
-    except Exception as e:
-        print(f"Unexpected error: {e}")
+def main():
+    stopping = threading.Event()
+    signal.signal(signal.SIGTERM, lambda *_: stopping.set())
+    signal.signal(signal.SIGINT, lambda *_: stopping.set())
+    with CSV_PATH.open(encoding="latin-1", newline="") as data, sqlite3.connect(DB_PATH) as db:
+        producer = KafkaProducer(
+            bootstrap_servers=os.getenv("KAFKA_BOOTSTRAP_SERVERS", "localhost:9094"),
+            value_serializer=lambda value: json.dumps(value).encode("utf-8"),
+        )
+        try:
+            publish(db, csv.reader(data), producer, stopping)
+        finally:
+            producer.close()
 
 
-if __name__ == '__main__':
-    try:
-        with zipfile.ZipFile('archive.zip', 'r') as z:
-            with z.open('training.1600000.processed.noemoticon.csv') as f:
-                text_file = io.TextIOWrapper(f, encoding='utf-8')
-                reader = csv.reader(text_file)
-
-                for i, row in enumerate(reader, 1):
-                    process_and_send(row)
-                    if i % 1000 == 0:
-                        time.sleep(10)
-    finally:
-        producer.flush()
-        producer.close()
+if __name__ == "__main__":
+    main()

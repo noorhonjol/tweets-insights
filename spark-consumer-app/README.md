@@ -2,10 +2,11 @@
 
 ## Run the whole stack
 
-Place the Sentiment140 ZIP at `python-producer-app/archive.zip` with
-`training.1600000.processed.noemoticon.csv` at its root. The ZIP is mounted
-read-only and excluded from the image. From the repository root with Docker
-Compose v2.24 or newer, run
+Place the headerless Sentiment140 CSV at
+`python-producer-app/training.1600000.processed.noemoticon.csv`.
+Compose mounts it read-only. The producer streams the CSV one row at a time.
+The dataset is excluded from Git and the Docker image. From the repository
+root with Docker Compose v2.24 or newer, run
 
 ```sh
 docker compose up -d --build
@@ -23,7 +24,7 @@ resolve any duplicate IDs or conflicting indexes before retrying.
 
 The Python importer waits for Spark's checkpoint metadata and the backend. It exits after the last batch.
 
-The Docker importer reads Latin-1 CSV, keeps the first occurrence of each ID
+The producer reads Latin-1 CSV, keeps the first occurrence of each ID
 and records acknowledged IDs in SQLite on the producer volume. It sends up to
 1,000 tweets every ten seconds. Use `docker compose stop producer` to pause and
 `docker compose start producer` to resume. A forced kill between a Kafka write
