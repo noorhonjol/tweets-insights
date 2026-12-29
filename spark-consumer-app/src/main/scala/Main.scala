@@ -1,18 +1,32 @@
+import java.util.{Properties, UUID}
+
+import com.mongodb.MongoNamespace
+import com.mongodb.client.MongoClients
+import com.mongodb.client.model.{IndexOptions, Indexes}
+import org.apache.kafka.clients.consumer.KafkaConsumer
+import org.apache.kafka.common.TopicPartition
+import org.apache.kafka.common.serialization.ByteArrayDeserializer
+import org.bson.Document
+import scala.collection.JavaConverters._
+
 import org.apache.log4j.BasicConfigurator
 import org.apache.log4j.varia.NullAppender
-import org.apache.spark.sql.{DataFrame, Row, SparkSession}
+import org.apache.spark.sql.{DataFrame, SparkSession}
 import org.apache.spark.sql.functions._
 import org.apache.spark.sql.types.{IntegerType, LongType, StringType, StructField, StructType}
 
 object Main {
 
   private object Configs {
-    val mongodbUri: String = "mongodb://127.0.0.1:27017"
-    val kafkaServer = "localhost:9092"
-    val topicSubscribed = "tweets-topic"
-    val topicPublished = "top-users-tweets-topic"
-    val databaseName = "big-data"
+    val mongodbUri: String = sys.env.getOrElse("MONGODB_URI", "mongodb://127.0.0.1:27017")
+    val kafkaServer = sys.env.getOrElse("KAFKA_BOOTSTRAP_SERVERS", "localhost:9094")
+    val topicSubscribed = sys.env.getOrElse("TWEETS_TOPIC", "tweets-topic")
+    val topicPublished = sys.env.getOrElse("TOP_USERS_TOPIC", "top-users-tweets-topic")
+    val databaseName = sys.env.getOrElse("MONGO_DATABASE", "big-data")
     val collectionName = "tweets"
+    val baseline = "user_counts_baseline"
+    val mongoCheckpoint = "checkpoints/tweets-to-mongo"
+    val countsCheckpoint = "checkpoints/user-counts"
   }
 
   val schema: StructType = StructType(
@@ -29,67 +43,92 @@ object Main {
     BasicConfigurator.configure(new NullAppender)
 
     val spark = createSparkSession()
-    import spark.implicits._
-    var dataBaseDf:DataFrame = null;
-
     try {
-      dataBaseDf = readFromMongoDb(spark, Configs.databaseName, Configs.collectionName).select($"id",$"date",$"user",$"text",$"retweets")
-    } catch {
-      case e: Exception => println("database is empty")
+      val offsets = initializeBaseline(spark)
+      val baseline = readFromMongoDb(spark, Configs.baseline,
+        new StructType().add("user", StringType).add("count", LongType))
+        .filter(col("user").isNotNull).cache()
+      baseline.count()
+
+      val tweets = getDataFrameFromStream(spark, offsets).filter(col("id").isNotNull)
+      tweets.writeStream
+        .option("checkpointLocation", Configs.mongoCheckpoint)
+        .foreachBatch { (batch: DataFrame, _: Long) =>
+          writeToMongoDb(batch, Configs.collectionName, "id")
+        }.start()
+
+      countUsers(tweets).writeStream
+        .outputMode("complete")
+        .option("checkpointLocation", Configs.countsCheckpoint)
+        .foreachBatch { (counts: DataFrame, _: Long) =>
+          val top = topUsers(baseline, counts)
+          produceToKafka(convertDataFrameForKafka(top), Configs.topicPublished)
+        }.start()
+
+      spark.streams.awaitAnyTermination()
+    } finally {
+      spark.stop()
     }
-
-    spark.conf.set("spark.sql.shuffle.partitions", "2")
-
-    val dfFromStream = getDataFrameFromStream(spark)
-
-    val query = dfFromStream.writeStream.foreachBatch { (batchDF: DataFrame, _: Long) =>
-
-      writeToMongoDb(batchDF, Configs.databaseName, Configs.collectionName)
-
-      if(dataBaseDf==null) {
-        dataBaseDf=batchDF
-      } else{
-        //make statistics on data and send it to kafka and save it in dataBaseDf that contain all data
-        dataBaseDf=statisticsOperationAndSendToKafka(dataBaseDf,batchDF)
-      }
-
-
-      batchDF.show()
-
-    }.start()
-
-    query.awaitTermination()
-
-
   }
 
-  /*
-    this function is main function in program
-    it do this :
-    1-make the required statistics on already read data (get most 20 users make that makes tweets)
-    2-send it to another topic in kafka to use it in backend later
-   */
+  private def countUsers(tweets: DataFrame): DataFrame =
+    tweets.filter(col("user").isNotNull).groupBy("user").count()
 
-  private def statisticsOperationAndSendToKafka(dataBaseDf:DataFrame,newData: DataFrame): DataFrame = {
-    // Union operation with newData
-    val updatedDataBaseDf = dataBaseDf.union(newData)
+  // Each side contains all its users, including those below rank 20.
+  def topUsers(baseline: DataFrame, counts: DataFrame): DataFrame =
+    baseline.withColumnRenamed("count", "history")
+      .join(counts, Seq("user"), "full_outer")
+      .select(col("user"), (coalesce(col("history"), lit(0L)) +
+        coalesce(col("count"), lit(0L))).as("count"))
+      .orderBy(col("count").desc, col("user").asc)
+      .limit(20)
 
-    // Early return if the DataFrame is empty
-    if (updatedDataBaseDf.count() == 0) {
-      return updatedDataBaseDf
-    }
+  // Resolve latest once. Two independent "latest" subscriptions could miss
+  // different records during startup. Checkpoints take precedence on restart.
+  private def initialOffsets(): String = {
+    val props = new Properties()
+    props.put("bootstrap.servers", Configs.kafkaServer)
+    val consumer = new KafkaConsumer(props, new ByteArrayDeserializer, new ByteArrayDeserializer)
+    try {
+      val topic = Configs.topicSubscribed
+      val partitions = consumer.partitionsFor(topic).asScala
+        .map(p => new TopicPartition(topic, p.partition()))
+      require(partitions.nonEmpty, s"No partitions for $topic")
+      val offsets = new Document()
+      consumer.endOffsets(partitions.asJava).asScala.foreach { case (partition, offset) =>
+        offsets.append(partition.partition().toString, offset)
+      }
+      new Document(topic, offsets).toJson
+    } finally consumer.close()
+  }
 
-    val statsDf = aggregateData(updatedDataBaseDf)
+  private def initializeBaseline(spark: SparkSession): String = {
+    val client = MongoClients.create(Configs.mongodbUri)
+    try {
+      val db = client.getDatabase(Configs.databaseName)
+      db.getCollection(Configs.collectionName)
+        .createIndex(Indexes.ascending("id"), new IndexOptions().unique(true))
 
-    // Convert whole dataFrame to one row of json format
-    val aggregatedDF = convertDataFrameForKafka(statsDf)
+      if (!db.listCollectionNames().iterator().asScala.contains(Configs.baseline)) {
+        require(!Seq(Configs.mongoCheckpoint, Configs.countsCheckpoint)
+          .exists(path => new java.io.File(path).exists()),
+          "Missing baseline with existing checkpoints. See README for coordinated reset.")
 
-    statsDf.show()
+        val offsets = initialOffsets()
+        // Publish only a finished snapshot, even if initialization is interrupted.
+        // The metadata row also ensures an empty history survives a restart.
+        val staging = Configs.baseline + "_" + UUID.randomUUID()
+        val collection = db.getCollection(staging)
+        collection.insertOne(new Document("_id", "startingOffsets").append("offsets", offsets))
+        val history = readFromMongoDb(spark, Configs.collectionName,
+          new StructType().add("user", StringType))
+        writeToMongoDb(countUsers(history), staging, "user")
+        collection.renameCollection(new MongoNamespace(Configs.databaseName, Configs.baseline))
+      }
 
-    // Send data statistics to Kafka
-    produceToKafka(aggregatedDF, Configs.topicPublished)
-    
-    updatedDataBaseDf
+      db.getCollection(Configs.baseline).find(new Document("_id", "startingOffsets"))
+        .first().getString("offsets")
+    } finally client.close()
   }
 
   private def createSparkSession(): SparkSession = {
@@ -98,11 +137,12 @@ object Main {
       .appName("final-project")
       .config("spark.mongodb.write.connection.uri", Configs.mongodbUri)
       .config("spark.mongodb.read.connection.uri", Configs.mongodbUri)
+      .config("spark.sql.shuffle.partitions", "2")
       .master("local[8]")
       .getOrCreate()
   }
 
-  private def getDataFrameFromStream(spark: SparkSession): DataFrame = {
+  private def getDataFrameFromStream(spark: SparkSession, offsets: String): DataFrame = {
     import spark.implicits._
 
     val df = spark
@@ -110,6 +150,7 @@ object Main {
       .format("kafka")
       .option("kafka.bootstrap.servers", Configs.kafkaServer)
       .option("subscribe", Configs.topicSubscribed)
+      .option("startingOffsets", offsets)
       .load()
 
     //convert data that come from stream from json format to df with structure of provided schema
@@ -124,18 +165,21 @@ object Main {
   }
 
   // write data to specific database and specific collection
-  private def writeToMongoDb(dataFrame: DataFrame, databaseName: String, collectionName: String): Unit = {
+  private def writeToMongoDb(dataFrame: DataFrame, collectionName: String, key: String): Unit = {
     dataFrame.write
       .format("mongodb")
       .mode("append")
-      .option("database", databaseName)
+      .option("operationType", "replace")
+      .option("idFieldList", key)
+      .option("upsertDocument", "true")
+      .option("database", Configs.databaseName)
       .option("collection", collectionName)
       .save()
   }
   // read data from specific database and specific collection
-  private def readFromMongoDb(spark: SparkSession, databaseName: String, collectionName: String): DataFrame = {
-      spark.read.format("mongodb")
-        .option("database", databaseName)
+  private def readFromMongoDb(spark: SparkSession, collectionName: String, fields: StructType): DataFrame = {
+      spark.read.format("mongodb").schema(fields)
+        .option("database", Configs.databaseName)
         .option("collection", collectionName)
         .load()
   }
@@ -150,18 +194,13 @@ object Main {
   }
   //convert whole dataframe to one JSON string
   private def convertDataFrameForKafka(dataFrame: DataFrame): DataFrame = {
-    /*
-      struct all columns in one column (each row contain struct {col1val,col2val,..})
-      then make collect all rows in one row contain list of struct then convert this row to json format
-    */
+    // collect_list does not guarantee order after a shuffle. Sort the bounded
+    // array by negative count and user before serializing the two public fields.
     dataFrame
-      .agg(collect_list(struct(col("*"))).as("data"))
-      .select(to_json(col("data")).as("value"))
+      .agg(sort_array(collect_list(struct(
+        (-col("count")).as("priority"), col("user"), col("count")
+      ))).as("data"))
+      .select(to_json(transform(col("data"), row =>
+        struct(row("user").as("user"), row("count").as("count")))).as("value"))
   }
-
-  //get most 20 users that makes tweets
-  private def aggregateData(dataFrame: DataFrame): DataFrame = {
-    dataFrame.groupBy(col("user")).count().sort(col("count").desc).limit(20)
-  }
-  
 }

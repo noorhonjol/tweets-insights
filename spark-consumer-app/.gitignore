@@ -32,3 +32,5 @@ logs/
 
 # Other
 .DS_Store
+
+checkpoints/
