@@ -84,15 +84,13 @@ object LeaderboardIntegration {
     }
 
     try {
-      val history = (1 to 21).map(i => tweet(f"user$i%02d"))
-      tweets.insertMany(history.asJava)
-      producer.partitionsFor(name)
+      send((1 to 21).map(i => f"user$i%02d"))
       producer.partitionsFor(output)
       val partitions = Seq(new TopicPartition(output, 0)).asJava
       consumer.assign(partitions)
       consumer.seekToBeginning(partitions)
       start()
-      await("baseline")(db.getCollection("user_counts_baseline").countDocuments() == 22)
+      verify("records queued before startup")
       send(Seq("user21", "user21", null))
       verify("rank 21")
       send(Seq("new", "new", "user20"))

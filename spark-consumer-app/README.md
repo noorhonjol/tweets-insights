@@ -50,25 +50,17 @@ The host defaults are Kafka at `localhost:9094` and MongoDB at
 
 ## First start and recovery
 
-Pause the producer for initial cutover. Ensure MongoDB's `tweets` already contains
-all history through the current end of the input topic. For a fresh installation,
-start with an empty topic. Resolve any duplicate IDs before startup or the unique
-index on `id` will fail. Keep other writers off the collection.
-
-Before starting either query, the job records the Kafka end offsets once and
-groups historical tweets by non-null user. It writes the counts and one offsets
-metadata document to a staging collection, then renames it atomically to
-`user_counts_baseline`. The metadata also marks a completed empty snapshot.
-Resume publishing once this collection exists. Both queries start from those
-same offsets. Subsequent runs cache the saved counts and resume from each
-query's own checkpoint. They never derive a new baseline from live tweets.
+On first start both queries read from the earliest retained Kafka offsets.
+On restart each resumes from its own checkpoint. Spark derives all counts
+from the input topic. Tweets stored only in MongoDB are excluded. Start with
+an empty database or ensure the topic contains the entire history.
 
 * `checkpoints/tweets-to-mongo` tracks raw writes. MongoDB replaces or inserts
   by tweet ID. Replaying a batch leaves one document per ID.
 * `checkpoints/user-counts` tracks Kafka offsets and Spark's complete count
   table. Keep `spark.sql.shuffle.partitions` at 2 for this checkpoint's lifetime.
-  Every batch joins all users to the baseline, adds counts with missing values
-  treated as zero, and selects 20 by descending count then ascending username.
+  Each batch ranks the complete counts by descending count then ascending
+  username and publishes the first 20.
   A user below the cutoff can still climb. State scales with distinct users.
 
 The producer must send each new tweet exactly once with a unique numeric ID.
@@ -79,15 +71,21 @@ at least once, so consumers should replace the displayed list on receipt.
 The independent queries can temporarily be at different offsets. Compare Mongo
 and Kafka after both have processed the same input.
 
-## Reset
+## Future count verification
 
-Pause publishing, let both queries catch up, then stop the job. **Delete both
-checkpoint folders and the MongoDB collection `user_counts_baseline` together**.
-Keep `tweets` and follow the first-start procedure again. Missing baseline with
-existing checkpoints stops startup. Keep Kafka history long enough for recovery.
-For an intentional raw replay only, the raw checkpoint can be moved aside while
-stopped if Kafka still retains every offset from the baseline and the original
-partitions. Leave the counts checkpoint and baseline intact.
+A separate read-only job could compare a snapshot of Spark's per-user counts
+with MongoDB grouped by non-null user at the same Kafka offsets. Report missing
+users and mismatched counts without modifying the running queries. The current
+Kafka output contains only the top 20, so a full check would require exporting
+a complete count snapshot and its offsets first.
+
+## Replay
+
+Keep both checkpoints across restarts. To replay raw writes, stop Spark and
+move aside only the raw checkpoint. Upserts by ID make that replay safe.
+Rebuilding the counts checkpoint requires the full input history in Kafka.
+If records have expired, restore the checkpoint from backup or reimport
+the complete dataset into a fresh stack.
 
 ## Tests
 

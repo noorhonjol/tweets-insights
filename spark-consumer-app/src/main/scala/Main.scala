@@ -1,13 +1,5 @@
-import java.util.{Properties, UUID}
-
-import com.mongodb.MongoNamespace
 import com.mongodb.client.MongoClients
 import com.mongodb.client.model.{IndexOptions, Indexes}
-import org.apache.kafka.clients.consumer.KafkaConsumer
-import org.apache.kafka.common.TopicPartition
-import org.apache.kafka.common.serialization.ByteArrayDeserializer
-import org.bson.Document
-import scala.collection.JavaConverters._
 
 import org.apache.log4j.BasicConfigurator
 import org.apache.log4j.varia.NullAppender
@@ -24,7 +16,6 @@ object Main {
     val topicPublished = sys.env.getOrElse("TOP_USERS_TOPIC", "top-users-tweets-topic")
     val databaseName = sys.env.getOrElse("MONGO_DATABASE", "big-data")
     val collectionName = "tweets"
-    val baseline = "user_counts_baseline"
     val mongoCheckpoint = "checkpoints/tweets-to-mongo"
     val countsCheckpoint = "checkpoints/user-counts"
   }
@@ -44,24 +35,19 @@ object Main {
 
     val spark = createSparkSession()
     try {
-      val offsets = initializeBaseline(spark)
-      val baseline = readFromMongoDb(spark, Configs.baseline,
-        new StructType().add("user", StringType).add("count", LongType))
-        .filter(col("user").isNotNull).cache()
-      baseline.count()
-
-      val tweets = getDataFrameFromStream(spark, offsets).filter(col("id").isNotNull)
+      ensureTweetIndex()
+      val tweets = getDataFrameFromStream(spark).filter(col("id").isNotNull)
       tweets.writeStream
         .option("checkpointLocation", Configs.mongoCheckpoint)
         .foreachBatch { (batch: DataFrame, _: Long) =>
-          writeToMongoDb(batch, Configs.collectionName, "id")
+          writeToMongoDb(batch)
         }.start()
 
       countUsers(tweets).writeStream
         .outputMode("complete")
         .option("checkpointLocation", Configs.countsCheckpoint)
         .foreachBatch { (counts: DataFrame, _: Long) =>
-          val top = topUsers(baseline, counts)
+          val top = topUsers(counts)
           produceToKafka(convertDataFrameForKafka(top), Configs.topicPublished)
         }.start()
 
@@ -74,60 +60,15 @@ object Main {
   private def countUsers(tweets: DataFrame): DataFrame =
     tweets.filter(col("user").isNotNull).groupBy("user").count()
 
-  // Each side contains all its users, including those below rank 20.
-  def topUsers(baseline: DataFrame, counts: DataFrame): DataFrame =
-    baseline.withColumnRenamed("count", "history")
-      .join(counts, Seq("user"), "full_outer")
-      .select(col("user"), (coalesce(col("history"), lit(0L)) +
-        coalesce(col("count"), lit(0L))).as("count"))
-      .orderBy(col("count").desc, col("user").asc)
-      .limit(20)
+  // Rank only after Spark has counted every user, including those below the cutoff.
+  def topUsers(counts: DataFrame): DataFrame =
+    counts.orderBy(col("count").desc, col("user").asc).limit(20)
 
-  // Resolve latest once. Two independent "latest" subscriptions could miss
-  // different records during startup. Checkpoints take precedence on restart.
-  private def initialOffsets(): String = {
-    val props = new Properties()
-    props.put("bootstrap.servers", Configs.kafkaServer)
-    val consumer = new KafkaConsumer(props, new ByteArrayDeserializer, new ByteArrayDeserializer)
-    try {
-      val topic = Configs.topicSubscribed
-      val partitions = consumer.partitionsFor(topic).asScala
-        .map(p => new TopicPartition(topic, p.partition()))
-      require(partitions.nonEmpty, s"No partitions for $topic")
-      val offsets = new Document()
-      consumer.endOffsets(partitions.asJava).asScala.foreach { case (partition, offset) =>
-        offsets.append(partition.partition().toString, offset)
-      }
-      new Document(topic, offsets).toJson
-    } finally consumer.close()
-  }
-
-  private def initializeBaseline(spark: SparkSession): String = {
+  private def ensureTweetIndex(): Unit = {
     val client = MongoClients.create(Configs.mongodbUri)
     try {
-      val db = client.getDatabase(Configs.databaseName)
-      db.getCollection(Configs.collectionName)
+      client.getDatabase(Configs.databaseName).getCollection(Configs.collectionName)
         .createIndex(Indexes.ascending("id"), new IndexOptions().unique(true))
-
-      if (!db.listCollectionNames().iterator().asScala.contains(Configs.baseline)) {
-        require(!Seq(Configs.mongoCheckpoint, Configs.countsCheckpoint)
-          .exists(path => new java.io.File(path).exists()),
-          "Missing baseline with existing checkpoints. See README for coordinated reset.")
-
-        val offsets = initialOffsets()
-        // Publish only a finished snapshot, even if initialization is interrupted.
-        // The metadata row also ensures an empty history survives a restart.
-        val staging = Configs.baseline + "_" + UUID.randomUUID()
-        val collection = db.getCollection(staging)
-        collection.insertOne(new Document("_id", "startingOffsets").append("offsets", offsets))
-        val history = readFromMongoDb(spark, Configs.collectionName,
-          new StructType().add("user", StringType))
-        writeToMongoDb(countUsers(history), staging, "user")
-        collection.renameCollection(new MongoNamespace(Configs.databaseName, Configs.baseline))
-      }
-
-      db.getCollection(Configs.baseline).find(new Document("_id", "startingOffsets"))
-        .first().getString("offsets")
     } finally client.close()
   }
 
@@ -136,13 +77,12 @@ object Main {
       .builder
       .appName("final-project")
       .config("spark.mongodb.write.connection.uri", Configs.mongodbUri)
-      .config("spark.mongodb.read.connection.uri", Configs.mongodbUri)
       .config("spark.sql.shuffle.partitions", "2")
       .master("local[8]")
       .getOrCreate()
   }
 
-  private def getDataFrameFromStream(spark: SparkSession, offsets: String): DataFrame = {
+  private def getDataFrameFromStream(spark: SparkSession): DataFrame = {
     import spark.implicits._
 
     val df = spark
@@ -150,7 +90,8 @@ object Main {
       .format("kafka")
       .option("kafka.bootstrap.servers", Configs.kafkaServer)
       .option("subscribe", Configs.topicSubscribed)
-      .option("startingOffsets", offsets)
+      // Only used when a query has no checkpoint.
+      .option("startingOffsets", "earliest")
       .load()
 
     //convert data that come from stream from json format to df with structure of provided schema
@@ -165,23 +106,16 @@ object Main {
   }
 
   // write data to specific database and specific collection
-  private def writeToMongoDb(dataFrame: DataFrame, collectionName: String, key: String): Unit = {
+  private def writeToMongoDb(dataFrame: DataFrame): Unit = {
     dataFrame.write
       .format("mongodb")
       .mode("append")
       .option("operationType", "replace")
-      .option("idFieldList", key)
+      .option("idFieldList", "id")
       .option("upsertDocument", "true")
       .option("database", Configs.databaseName)
-      .option("collection", collectionName)
+      .option("collection", Configs.collectionName)
       .save()
-  }
-  // read data from specific database and specific collection
-  private def readFromMongoDb(spark: SparkSession, collectionName: String, fields: StructType): DataFrame = {
-      spark.read.format("mongodb").schema(fields)
-        .option("database", Configs.databaseName)
-        .option("collection", collectionName)
-        .load()
   }
 
   //send to specific topic a specific dataframe
