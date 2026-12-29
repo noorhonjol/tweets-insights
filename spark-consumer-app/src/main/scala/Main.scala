@@ -1,5 +1,5 @@
 import com.mongodb.client.MongoClients
-import com.mongodb.client.model.{IndexOptions, Indexes, ReplaceOptions}
+import com.mongodb.client.model.ReplaceOptions
 import org.bson.{BsonArray, BsonDocument, BsonInt64, BsonString}
 
 import org.apache.log4j.BasicConfigurator
@@ -38,8 +38,6 @@ object Main {
     val mongo = MongoClients.create(Configs.mongodbUri)
     try {
       val db = mongo.getDatabase(Configs.databaseName)
-      db.getCollection(Configs.collectionName)
-        .createIndex(Indexes.ascending("id"), new IndexOptions().unique(true))
       val leaderboard = db.getCollection("leaderboard", classOf[BsonDocument])
       val key = new BsonDocument("_id", new BsonString("top20"))
 

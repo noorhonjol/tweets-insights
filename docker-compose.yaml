@@ -36,28 +36,27 @@ services:
       timeout: 5s
       retries: 10
 
-  kafka-init:
-    image: apache/kafka:3.9.1
+  project-init:
+    # Reuse the backend's pinned KafkaJS and MongoDB dependencies.
+    build: ./big-data-web-app/server-side
+    command: ["node", "project-init.js"]
+    volumes:
+      - ./project-init.js:/app/project-init.js:ro
     depends_on:
       kafka:
         condition: service_healthy
-    entrypoint: ["/bin/sh", "-ec"]
-    command:
-      - |
-        for topic in tweets-topic top-users-tweets-topic; do
-          /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:9092 --create --if-not-exists --topic "$$topic" --partitions 1 --replication-factor 1
-        done
+      mongodb:
+        condition: service_healthy
+    environment: &connections
+      KAFKA_BOOTSTRAP_SERVERS: kafka:9092
+      MONGODB_URI: mongodb://mongodb:27017
 
   spark-consumer:
     build: ./spark-consumer-app
     depends_on: &infrastructure
-      kafka-init:
+      project-init:
         condition: service_completed_successfully
-      mongodb:
-        condition: service_healthy
-    environment:
-      KAFKA_BOOTSTRAP_SERVERS: kafka:9092
-      MONGODB_URI: mongodb://mongodb:27017
+    environment: *connections
     volumes:
       - spark-checkpoints:/app/checkpoints
     healthcheck:

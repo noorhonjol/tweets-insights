@@ -15,9 +15,13 @@ docker compose logs -f producer spark-consumer web-backend
 
 Open [the dashboard](http://localhost:8080). Nginx serves React and proxies
 `/query` and `/socket.io/` to the Node backend, also available on port 3000.
-The one-time `kafka-init` container should exit with status 0. It creates both
-topics before the Node and Spark consumers start. The Python importer waits
-for Spark's checkpoint metadata and the backend. It exits after the last batch.
+The one-shot `project-init` service runs `project-init.js` after MongoDB and
+Kafka are healthy. It ensures a unique index on `big-data.tweets.id` and creates
+both Kafka topics. Spark and Node wait for exit code 0. Repeated runs preserve
+existing data. If setup fails, inspect `docker compose logs project-init` and
+resolve any duplicate IDs or conflicting indexes before retrying.
+
+The Python importer waits for Spark's checkpoint metadata and the backend. It exits after the last batch.
 
 The Docker importer reads Latin-1 CSV, keeps the first occurrence of each ID
 and records acknowledged IDs in SQLite on the producer volume. It sends up to
@@ -32,7 +36,8 @@ removes all four volumes. The next startup imports from the beginning.
 
 ## Run Spark on the host
 
-From the repo root, run `docker compose up -d kafka mongodb kafka-init`.
+From the repo root, run `docker compose up -d kafka mongodb` followed by
+`docker compose run --rm --build project-init`. Wait for successful completion.
 Do not run a second Spark job against the same database. With JDK 11 and sbt,
 run the following from `spark-consumer-app/` on a persistent filesystem.
 
