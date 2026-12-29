@@ -4,7 +4,7 @@ import { Box, CircularProgress } from '@mui/material';
 import { PieChartComponent } from '../Components/Charts/PieChartComponent';
 import { getObjectFromLocalStorage, saveObjectInLocalStorage } from '../utils/LocalStorageHandle';
 
-const ENDPOINT = "http://127.0.0.1:3000";
+const ENDPOINT = import.meta.env.DEV ? "http://localhost:3000" : window.location.origin;
 
 export default function MostUsersTweetsPage() {
     const formatData=(data)=>{

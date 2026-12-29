@@ -8,6 +8,6 @@ export const api = async (method = "GET", body = null) => {
     if (body && method !== "GET") {
         requestOptions.body = JSON.stringify(body);
     }
-    const res=await fetch('http://localhost:3000/query', requestOptions);
+    const res=await fetch(import.meta.env.DEV ? 'http://localhost:3000/query' : '/query', requestOptions);
     return await res.json();
 };

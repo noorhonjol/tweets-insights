@@ -1,0 +1,7 @@
+*
+!build.sbt
+!project/
+!project/build.properties
+!src/
+!src/main/
+!src/main/**

@@ -1,6 +1,39 @@
 # All-time tweet leaderboard
 
-From the repo root, run `docker compose up -d kafka mongodb`. With JDK 11 and sbt,
+## Run the whole stack
+
+Place the Sentiment140 ZIP at `python-producer-app/archive.zip` with
+`training.1600000.processed.noemoticon.csv` at its root. The ZIP is mounted
+read-only and excluded from the image. From the repository root with Docker
+Compose v2.24 or newer, run
+
+```sh
+docker compose up -d --build
+docker compose ps -a
+docker compose logs -f producer spark-consumer web-backend
+```
+
+Open [the dashboard](http://localhost:8080). Nginx serves React and proxies
+`/query` and `/socket.io/` to the Node backend, also available on port 3000.
+The one-time `kafka-init` container should exit with status 0. It creates both
+topics before the Node and Spark consumers start. The Python importer waits
+for Spark's checkpoint metadata and the backend. It exits after the last batch.
+
+The Docker importer reads Latin-1 CSV, keeps the first occurrence of each ID
+and records acknowledged IDs in SQLite on the producer volume. It sends up to
+1,000 tweets every ten seconds. Use `docker compose stop producer` to pause and
+`docker compose start producer` to resume. A forced kill between a Kafka write
+and the SQLite commit can replay records. Avoid running a second producer.
+
+Use `docker compose down` to stop the stack while preserving the named volumes.
+Keep Kafka, MongoDB, Spark checkpoints and producer progress together.
+For a **destructive reset of all local demo data**, `docker compose down -v`
+removes all four volumes. The next startup imports from the beginning.
+
+## Run Spark on the host
+
+From the repo root, run `docker compose up -d kafka mongodb kafka-init`.
+Do not run a second Spark job against the same database. With JDK 11 and sbt,
 run the following from `spark-consumer-app/` on a persistent filesystem.
 
 ```sh

@@ -9,7 +9,7 @@ const Tweet = require('./tweetSchema');
 const path = require('path');
 
 // Connect to MongoDB
-mongoose.connect('mongodb://127.0.0.1:27017/big-data')
+mongoose.connect('mongodb://mongodb:27017/big-data')
 .then(() => console.log('Connected to MongoDB...'))
 .catch(err => console.error('Could not connect to MongoDB...', err));
 
@@ -19,7 +19,7 @@ const app = express();
 app.use(express.json());
 
 app.use(cors({
-    origin: 'http://localhost:5173',
+    origin: 'http://localhost:8080',
     credentials: true
 }));
 
@@ -27,14 +27,14 @@ const server = http.createServer(app);
 
 const io = socketIo(server, {
     cors: {
-        origin: 'http://localhost:5173',
+        origin: 'http://localhost:8080',
     }
 });
 async function run() {
     // Create a Kafka client
     const kafka = new Kafka({
         clientId: '2',
-        brokers: ['localhost:9092']
+        brokers: ['kafka:9092']
     });
 
     // Create a consumer
