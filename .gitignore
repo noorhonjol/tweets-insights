@@ -1,0 +1,41 @@
+# Local configuration and credentials
+.env
+.env.*
+!.env.example
+!.env.sample
+!.env.template
+*.key
+*.p12
+*.pfx
+/secrets/
+docker-compose.override.yml
+docker-compose.override.yaml
+compose.override.yml
+compose.override.yaml
+
+# Editors and operating systems
+.idea/
+*.iml
+*.iws
+*.ipr
+.vscode/*
+!.vscode/extensions.json
+!.vscode/settings.example.json
+.DS_Store
+Thumbs.db
+Desktop.ini
+*.swp
+*.swo
+*~
+
+# Local runs and mounted data
+*.log
+logs/
+tmp/
+checkpoints/
+archive.zip
+training.1600000.processed.noemoticon.csv
+/kafka-data/
+/mongo-data/
+/spark-checkpoints/
+/producer-state/

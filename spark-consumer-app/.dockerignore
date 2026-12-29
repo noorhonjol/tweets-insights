@@ -1,7 +1,9 @@
-*
+# Inputs for the sbt package step
+**
 !build.sbt
-!project/
 !project/build.properties
-!src/
-!src/main/
 !src/main/**
+**/.env
+**/.env.*
+**/*.log
+**/.DS_Store

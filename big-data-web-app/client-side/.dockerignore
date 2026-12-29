@@ -1,0 +1,14 @@
+# Inputs for Vite and the Nginx runtime
+**
+!package.json
+!package-lock.json
+!index.html
+!vite.config.js
+!nginx.conf
+!src/**
+!public/**
+**/.env
+**/.env.*
+**/.DS_Store
+**/*.log
+**/node_modules

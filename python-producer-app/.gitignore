@@ -1,6 +1,7 @@
-
-archive.zip
+# Local import data and SQLite progress
 mock_tweets.gz
+producer.db
+producer.db-*
 
 # Byte-compiled / optimized / DLL files
 __pycache__/
@@ -52,6 +53,7 @@ coverage.xml
 *.cover
 .hypothesis/
 .pytest_cache/
+.ruff_cache/
 
 # Translations
 *.mo
@@ -135,7 +137,7 @@ dmypy.json
 cython_debug/
 
 # DataSpell
-.idea/  # IDE-specific files
+.idea/
 *.iws
 *.iml
 *.ipr
